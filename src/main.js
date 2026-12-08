@@ -382,6 +382,7 @@ let sensorNeedsGesture = false;
 let sensorStatus = 'Nicht gestartet';
 let cameraBusy = false;
 let cameraWanted = true;
+let cameraSuspended = false;
 let autoSwitchToSensors = true;
 
 function syncControls() {
@@ -466,14 +467,16 @@ const run = async action => {
   }
 };
 
-async function startCamera(facing = 'environment') {
-  if (cameraBusy || activeView !== 'ar') return;
+async function startCamera(facing = camera.facing) {
+  if (cameraBusy || document.hidden || activeView !== 'ar') return;
+  cameraSuspended = false;
   cameraBusy = true;
   syncControls();
   try {
     await camera.start(facing);
     cameraRetryNeeded = false;
   } catch (error) {
+    if (cameraSuspended) return;
     cameraRetryNeeded = true;
     announce(`Kamera: ${error.message}`);
     console.warn('Kamera nicht automatisch gestartet:', error);
@@ -481,6 +484,7 @@ async function startCamera(facing = 'environment') {
     cameraBusy = false;
     syncControls();
     updatePermissionBanner();
+    if (cameraSuspended) resumeCamera();
   }
 }
 
@@ -722,13 +726,26 @@ function draw() {
 }
 requestAnimationFrame(draw);
 
+function suspendCamera() {
+  if (!camera.active && !cameraBusy) return;
+  cameraSuspended = cameraWanted;
+  camera.stop();
+}
+
 function resumeCamera() {
+  if (!cameraWanted || cameraBusy || document.hidden || activeView !== 'ar' || !$('preview-3d').hidden) return;
   if (camera.active) {
-    void video.play().catch(error => announce('Kamerabild: ' + error.message));
-  } else if (cameraWanted) {
+    void video.play().catch(() => void startCamera());
+  } else {
     void startCamera();
   }
 }
+
+// Mobile browsers can freeze a stream without firing pagehide or ending its tracks.
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) suspendCamera();
+  else if (cameraSuspended) resumeCamera();
+});
 
 window.addEventListener('bahnorama-3d-closed', () => {
   if (activeView === 'ar') resumeCamera();
@@ -739,11 +756,10 @@ window.addEventListener('bahnorama-3d-closed', () => {
 let suspendedDevices;
 window.addEventListener('pagehide', () => {
   suspendedDevices = {
-    camera: camera.active || cameraBusy,
     sensors: orientation.active,
     gps: position.active,
   };
-  camera.stop();
+  suspendCamera();
   orientation.stop();
   position.stop();
 });
@@ -751,7 +767,7 @@ window.addEventListener('pageshow', event => {
   if (!event.persisted || !suspendedDevices) return;
   const resume = suspendedDevices;
   suspendedDevices = null;
-  if (resume.camera && activeView === 'ar') resumeCamera();
+  if (cameraSuspended) resumeCamera();
   if (resume.sensors) void startSensors(false);
   if (resume.gps) startGps(false);
 });
