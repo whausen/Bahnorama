@@ -35,6 +35,58 @@ function prepareBuilding({origin, vertices, triangles}) {
 }
 const buildings = new Map(Object.entries(modelData.buildings).map(([id, mesh]) => [id, prepareBuilding(mesh)]));
 const tiles = new Map();
+const mapImages = new Map();
+const mapService = 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_';
+
+function mapImage(layer, level, row, column) {
+  const url = `${mapService}${layer}/MapServer/tile/${level}/${row}/${column}`;
+  if (!mapImages.has(url)) {
+    const image = new Image();
+    image.onload = refresh;
+    image.src = url;
+    mapImages.set(url, image);
+    if (mapImages.size > 96) mapImages.delete(mapImages.keys().next().value);
+  }
+  return mapImages.get(url);
+}
+
+function groundMap(center, extent, ground) {
+  const lon = startLon + center[0] / lonScale;
+  const lat = startLat + center[1] / metresPerDegree;
+  const tileWidthAtEquator = 2 * Math.PI * 6378137;
+  const level = Math.min(18, Math.floor(Math.log2(tileWidthAtEquator * Math.cos(lat * radians) / extent)));
+  const count = 2 ** level;
+  const column = Math.floor((lon + 180) / 360 * count);
+  const row = Math.floor((1 - Math.asinh(Math.tan(lat * radians)) / Math.PI) / 2 * count);
+  const east = x => (x / count * 360 - 180 - startLon) * lonScale;
+  const north = y => (Math.atan(Math.sinh(Math.PI * (1 - 2 * y / count))) / radians - startLat) * metresPerDegree;
+  const result = [];
+  for (let y = row - 1; y <= row + 1; y++) {
+    for (let x = column - 1; x <= column + 1; x++) {
+      result.push({
+        nw: [east(x), north(y), ground],
+        ne: [east(x + 1), north(y), ground],
+        sw: [east(x), north(y + 1), ground],
+        images: ['Base', 'Reference'].map(layer => mapImage(layer, level, y, x)),
+      });
+    }
+  }
+  return result;
+}
+
+function drawGroundMap(tiles, project) {
+  for (const {nw, ne, sw, images} of tiles) {
+    const [x, y] = project(nw);
+    const [rightX, rightY] = project(ne);
+    const [downX, downY] = project(sw);
+    ctx.save();
+    ctx.transform(rightX - x, rightY - y, downX - x, downY - y, x, y);
+    for (const image of images) {
+      if (image.complete && image.naturalWidth) ctx.drawImage(image, 0, 0, 1, 1);
+    }
+    ctx.restore();
+  }
+}
 function loadTile(file) {
   if (!tiles.has(file)) {
     const request = fetch('./assets/buildings/lod2/' + file, {signal: AbortSignal.timeout(20000)})
@@ -75,6 +127,7 @@ function registerView(key, poi) {
 
 let yaw = initialYaw, pitch = initialPitch, zoom = 1, focus = 'station', scheduled = false;
 let gesture;
+let map = [];
 
 function render() {
   scheduled = false;
@@ -97,6 +150,7 @@ function render() {
     const forward = x*sinA + y*cosA;
     return [width*.5 + horizontal*scale, height*.52 - (forward*sinP + z*cosP)*scale, z*sinP - forward*cosP];
   }
+  drawGroundMap(map, project);
   const visible = [];
   for (const {building, highlight} of scene) {
     const points = building.points.map(project);
@@ -119,18 +173,20 @@ function render() {
     ctx.fill();
   }
   if (point) {
-    ctx.strokeStyle = gridColor;
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    for (let i = -60; i <= 60; i += 15) {
-      for (const [a, b] of [[[i,-60],[i,60]],[[-60,i],[60,i]]]) {
-        const start = project([center[0]+a[0],center[1]+a[1],0]);
-        const end = project([center[0]+b[0],center[1]+b[1],0]);
-        ctx.moveTo(start[0],start[1]);
-        ctx.lineTo(end[0],end[1]);
+    if (!map.some(tile => tile.images[0].naturalWidth)) {
+      ctx.strokeStyle = gridColor;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      for (let i = -60; i <= 60; i += 15) {
+        for (const [a, b] of [[[i,-60],[i,60]],[[-60,i],[60,i]]]) {
+          const start = project([center[0]+a[0],center[1]+a[1],0]);
+          const end = project([center[0]+b[0],center[1]+b[1],0]);
+          ctx.moveTo(start[0],start[1]);
+          ctx.lineTo(end[0],end[1]);
+        }
       }
+      ctx.stroke();
     }
-    ctx.stroke();
     const [x, ground] = project(center);
     const [, raised] = project([center[0],center[1],23]);
     ctx.strokeStyle = locationColor;
@@ -144,6 +200,26 @@ function render() {
     ctx.arc(x,raised,8,0,2*Math.PI);
     ctx.fill();
   }
+  const northLength = Math.hypot(sinA, cosA * sinP);
+  const northX = -sinA / northLength;
+  const northY = -cosA * sinP / northLength;
+  const compassX = width - 34;
+  const compassY = 34;
+  ctx.fillStyle = '#fff';
+  ctx.beginPath();
+  ctx.arc(compassX, compassY, 24, 0, 2 * Math.PI);
+  ctx.fill();
+  ctx.fillStyle = locationColor;
+  ctx.beginPath();
+  ctx.moveTo(compassX + 13 * northX, compassY + 13 * northY);
+  ctx.lineTo(compassX - 6 * northY, compassY + 6 * northX);
+  ctx.lineTo(compassX + 6 * northY, compassY - 6 * northX);
+  ctx.closePath();
+  ctx.fill();
+  ctx.font = 'bold 10px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('N', compassX + 18 * northX, compassY + 18 * northY);
 }
 
 function refresh() {
@@ -168,6 +244,9 @@ function show(next) {
   pitch = initialPitch;
   zoom = 1;
   const view = views.get(focus);
+  const ground = view.scene.length ? Math.min(...view.scene.flatMap(({building}) =>
+      building.points.map(point => point[2]))) : 0;
+  map = groundMap(view.center, view.extent, ground);
   picker.value = focus;
   root.getElementById('heading').textContent = view.title + ' in 3D';
   root.getElementById('description').textContent = view.point
