@@ -1,4 +1,4 @@
-import {createViewer3d} from './viewer3d.js?v=36';
+import {createViewer3d} from './viewer3d.js?v=37';
 
 const panel = document.getElementById('preview-3d');
 const root = panel.attachShadow({mode: 'open'});
@@ -10,7 +10,7 @@ let returning = false;
 const previousInert = new Map();
 
 async function loadViewer() {
-  const response = await fetch('./3d.html?v=36');
+  const response = await fetch('./3d.html?v=37');
   if (!response.ok) throw new Error('Die 3D-Ansicht konnte nicht geladen werden.');
   const page = new DOMParser().parseFromString(await response.text(), 'text/html');
   const style = page.querySelector('style');

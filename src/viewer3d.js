@@ -54,7 +54,8 @@ function groundMap(center, extent, ground) {
   const lon = startLon + center[0] / lonScale;
   const lat = startLat + center[1] / metresPerDegree;
   const tileWidthAtEquator = 2 * Math.PI * 6378137;
-  const level = Math.min(18, Math.floor(Math.log2(tileWidthAtEquator * Math.cos(lat * radians) / extent)));
+  // Match the native zoom limit used by the 2D Esri layer.
+  const level = Math.min(16, Math.floor(Math.log2(tileWidthAtEquator * Math.cos(lat * radians) / extent)));
   const count = 2 ** level;
   const column = Math.floor((lon + 180) / 360 * count);
   const row = Math.floor((1 - Math.asinh(Math.tan(lat * radians)) / Math.PI) / 2 * count);
